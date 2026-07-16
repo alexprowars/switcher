@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">Switcher app icon</title>
+  <desc id="desc">Two keyboard keys marked A and Я with thin opposing arrows, representing conversion between English and Russian keyboard layouts.</desc>
+  <rect x="84" y="68" width="856" height="856" rx="202" fill="#6267E8"/>
+
+  <g fill="#FFFFFF" opacity="0.9">
+    <rect x="228" y="215" width="528" height="26" rx="13"/>
+    <path d="M744 194L806 228L744 262V194Z"/>
+    <rect x="268" y="783" width="528" height="26" rx="13"/>
+    <path d="M280 762L218 796L280 830V762Z"/>
+  </g>
+
+  <g>
+    <rect x="170" y="300" width="352" height="354" rx="88" fill="#4248B8" opacity="0.28"/>
+    <rect x="170" y="286" width="352" height="354" rx="88" fill="#F8F9FF"/>
+    <path d="M346 375L250 555H298L320 508H372L394 555H442L346 375ZM346 433L360 470H332L346 433Z" fill="#3544C8" fill-rule="evenodd"/>
+  </g>
+
+  <g>
+    <rect x="502" y="356" width="352" height="354" rx="88" fill="#4248B8" opacity="0.28"/>
+    <rect x="502" y="342" width="352" height="354" rx="88" fill="#F8F9FF"/>
+    <path d="M770 392H672C620 392 588 419 588 461C588 497 612 521 649 528L594 575H647L705 524H734V575H770V392ZM734 428V488H678C647 488 628 478 628 460C628 439 648 428 678 428H734Z" fill="#3544C8" fill-rule="evenodd"/>
+  </g>
+</svg>
