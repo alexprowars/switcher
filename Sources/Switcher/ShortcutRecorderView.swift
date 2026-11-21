@@ -1,105 +1,136 @@
 import AppKit
+import Carbon
 import SwiftUI
 
 struct ShortcutRecorderView: NSViewRepresentable {
     let shortcut: HotKeyConfiguration
+    let strings: InterfaceStrings
     let onChange: (HotKeyConfiguration) -> Void
 
-    func makeNSView(context: Context) -> ShortcutRecorderNSView {
-        let view = ShortcutRecorderNSView()
-        view.shortcut = shortcut
-        view.onChange = onChange
-        return view
+    func makeNSView(context: Context) -> ShortcutRecorderButton {
+        ShortcutRecorderButton(shortcut: shortcut, strings: strings)
     }
 
-    func updateNSView(_ nsView: ShortcutRecorderNSView, context: Context) {
-        nsView.shortcut = shortcut
-        nsView.onChange = onChange
-        nsView.needsDisplay = true
+    func updateNSView(_ button: ShortcutRecorderButton, context: Context) {
+        button.update(shortcut: shortcut, strings: strings)
+        button.onChange = onChange
+    }
+
+    // Carbon delivers the current global shortcut before the recorder sees a keyDown.
+    static func finishRecordingCurrentShortcut() -> Bool {
+        guard let button = NSApp.keyWindow?.firstResponder as? ShortcutRecorderButton,
+              button.isRecording else { return false }
+        button.finishRecording()
+        return true
     }
 }
 
-final class ShortcutRecorderNSView: NSView {
-    var shortcut = HotKeyConfiguration.default
+final class ShortcutRecorderButton: NSButton {
+    private var shortcut: HotKeyConfiguration
+    private var strings: InterfaceStrings
     var onChange: ((HotKeyConfiguration) -> Void)?
-    private var isRecording = false
+    private(set) var isRecording = false
+    private var monitor: Any?
 
+    init(shortcut: HotKeyConfiguration, strings: InterfaceStrings) {
+        self.shortcut = shortcut
+        self.strings = strings
+        super.init(frame: .zero)
+        bezelStyle = .rounded
+        setButtonType(.momentaryPushIn)
+        image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: nil)
+        imagePosition = .imageLeading
+        target = self
+        action = #selector(toggleRecording)
+        updateLabel()
+    }
+
+    required init?(coder: NSCoder) { nil }
     override var acceptsFirstResponder: Bool { true }
-    override var focusRingMaskBounds: NSRect { bounds }
 
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        configureAccessibility()
-    }
-
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        configureAccessibility()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
-    }
-
-    override func becomeFirstResponder() -> Bool {
+    @objc private func toggleRecording() {
+        guard !isRecording else { finishRecording(); return }
+        guard window?.makeFirstResponder(self) == true else { return }
         isRecording = true
-        needsDisplay = true
-        return true
+        updateLabel()
+
+        // Intercept only this focused control's keys, before the menu handles ⌘ shortcuts.
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, let window = self.window, window.isKeyWindow,
+                  window.firstResponder === self, event.window === window else { return event }
+            return self.record(event) ? nil : event
+        }
     }
 
-    override func resignFirstResponder() -> Bool {
+    fileprivate func finishRecording() {
+        guard isRecording else { return }
         isRecording = false
-        needsDisplay = true
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        updateLabel()
+    }
+
+    private func record(_ event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.keyCode == kVK_Tab, flags.isEmpty || flags == .shift {
+            finishRecording()
+            return false
+        }
+        if event.keyCode == kVK_Escape, flags.isEmpty {
+            finishRecording()
+            return true
+        }
+        guard !event.isARepeat else { return true }
+        guard let replacement = HotKeyConfiguration.from(event: event) else {
+            NSSound.beep()
+            return true
+        }
+        finishRecording()
+        onChange?(replacement)
         return true
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 {
-            window?.makeFirstResponder(nil)
-            return
+        if !isRecording, (event.keyCode == kVK_Return || event.keyCode == kVK_Space),
+           event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+            if !event.isARepeat { toggleRecording() }
+        } else {
+            super.keyDown(with: event)
         }
-
-        guard let newShortcut = HotKeyConfiguration.from(event: event) else {
-            NSSound.beep()
-            return
-        }
-
-        shortcut = newShortcut
-        onChange?(newShortcut)
-        window?.makeFirstResponder(nil)
-        needsDisplay = true
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
-        NSColor.controlBackgroundColor.setFill()
-        path.fill()
-
-        (isRecording ? NSColor.controlAccentColor : NSColor.separatorColor).setStroke()
-        path.lineWidth = isRecording ? 2 : 1
-        path.stroke()
-
-        let text = isRecording ? "Нажмите сочетание…" : shortcut.displayName
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: NSFont.systemFontSize),
-            .foregroundColor: isRecording ? NSColor.secondaryLabelColor : NSColor.labelColor
-        ]
-        let attributedText = NSAttributedString(string: text, attributes: attributes)
-        let size = attributedText.size()
-        let point = NSPoint(
-            x: bounds.midX - size.width / 2,
-            y: bounds.midY - size.height / 2
-        )
-        attributedText.draw(at: point)
+    override func resignFirstResponder() -> Bool {
+        finishRecording()
+        return super.resignFirstResponder()
     }
 
-    private func configureAccessibility() {
-        focusRingType = .exterior
-        setAccessibilityElement(true)
-        setAccessibilityRole(.button)
-        setAccessibilityLabel("Сочетание клавиш")
-        setAccessibilityHelp("Нажмите, затем введите новое сочетание клавиш")
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        finishRecording()
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
+        if let newWindow {
+            center.addObserver(self, selector: #selector(windowResignedKey),
+                               name: NSWindow.didResignKeyNotification, object: newWindow)
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    @objc private func windowResignedKey(_ notification: Notification) { finishRecording() }
+
+    func update(shortcut: HotKeyConfiguration, strings: InterfaceStrings) {
+        self.shortcut = shortcut
+        self.strings = strings
+        updateLabel()
+    }
+
+    private func updateLabel() {
+        title = isRecording ? strings.text("Press a shortcut…") : shortcut.displayName(using: strings)
+        toolTip = isRecording ? strings.text("Press Escape to cancel") : strings.text("Change keyboard shortcut")
+        setAccessibilityLabel(strings.text("Keyboard shortcut"))
+        setAccessibilityValue(title)
+        let help = isRecording
+            ? strings.text("Enter a new shortcut. Press Escape to cancel.")
+            : strings.text("Press to change the shortcut.")
+        setAccessibilityHelp(help)
     }
 }

@@ -1,23 +1,18 @@
 import ServiceManagement
 
 @MainActor
-final class LoginItemService {
+struct LoginItemService {
     private var service: SMAppService { .mainApp }
 
-    var isEnabled: Bool {
-        service.status == .enabled
-    }
-
-    var requiresApproval: Bool {
-        service.status == .requiresApproval
-    }
+    var status: SMAppService.Status { service.status }
 
     func setEnabled(_ enabled: Bool) throws {
-        if enabled {
-            guard service.status != .enabled else { return }
+        switch (enabled, status) {
+        case (true, .enabled), (true, .requiresApproval), (false, .notRegistered):
+            return
+        case (true, _):
             try service.register()
-        } else {
-            guard service.status != .notRegistered else { return }
+        case (false, _):
             try service.unregister()
         }
     }

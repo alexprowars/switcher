@@ -1,264 +1,270 @@
 import AppKit
-import Combine
-import Foundation
+import Observation
 
 @MainActor
-final class AppModel: ObservableObject {
-    static let shared = AppModel()
+@Observable
+final class AppModel {
+    private(set) var hotKey: HotKeyConfiguration
+    private(set) var selectedEnglishLayoutID: String
+    private(set) var selectedRussianLayoutID: String
+    private(set) var switchLayoutAfterConversion: Bool
+    private(set) var accessibilityGranted = false
+    private(set) var launchAtLogin = false
+    private(set) var loginRequiresApproval = false
+    private(set) var isConverting = false
+    private(set) var hotKeyRegistered = false
+    private(set) var interfaceLanguage: InterfaceLanguage
+    private(set) var strings: InterfaceStrings
+    private var hotKeyError: (any Error)?
+    private var layoutError: (any Error)?
+    private var status: ConversionStatus?
+    var hotKeyErrorMessage: String? { hotKeyError.map(strings.describe) }
+    var layoutErrorMessage: String? { layoutError.map(strings.describe) }
+    var lastStatusMessage: String? { status?.message(using: strings) }
+    var alert: AppAlert?
 
-    @Published private(set) var hotKey: HotKeyConfiguration
-    @Published private(set) var englishLayouts: [KeyboardLayoutDescriptor]
-    @Published private(set) var russianLayouts: [KeyboardLayoutDescriptor]
-    @Published private(set) var selectedEnglishLayoutID: String
-    @Published private(set) var selectedRussianLayoutID: String
-    @Published private(set) var switchLayoutAfterConversion: Bool
-    @Published private(set) var launchAtLogin = false
-    @Published private(set) var accessibilityGranted = false
-    @Published private(set) var hotKeyErrorMessage: String?
-    @Published private(set) var layoutErrorMessage: String?
-    @Published private(set) var lastStatusMessage: String?
-    @Published var alert: AppAlert?
+    var englishLayouts: [KeyboardLayoutDescriptor] { catalog.englishLayouts }
+    var russianLayouts: [KeyboardLayoutDescriptor] { catalog.russianLayouts }
 
+    private var catalog: KeyboardLayoutCatalog
+    private var converter: LayoutConverter?
     private let defaults: UserDefaults
-    private let hotKeyManager = GlobalHotKeyManager()
-    private let selectedTextService = SelectedTextService()
-    private let loginItemService = LoginItemService()
-    private let layoutCatalog: KeyboardLayoutCatalog
-    private var layoutConverter: LayoutConverter
-    private var didStart = false
+    private let selection = SelectedTextService()
+    private let login = LoginItemService()
+    @ObservationIgnored private lazy var shortcuts = GlobalHotKeyManager()
+    @ObservationIgnored private var started = false
 
-    private static let hotKeyDefaultsKey = "selectedTextHotKey"
-    private static let englishLayoutDefaultsKey = "englishKeyboardLayoutID"
-    private static let russianLayoutDefaultsKey = "russianKeyboardLayoutID"
-    private static let switchLayoutAfterConversionDefaultsKey = "switchLayoutAfterConversion"
+    // Existing installations already store these keys, including the encoded Carbon shortcut.
+    private enum Key {
+        static let language = "interfaceLanguage"
+        static let hotKey = "selectedTextHotKey"
+        static let english = "englishKeyboardLayoutID"
+        static let russian = "russianKeyboardLayoutID"
+        static let switchInput = "switchLayoutAfterConversion"
+    }
 
-    private init() {
-        let defaults = UserDefaults.standard
+    init(defaults: UserDefaults = .standard) {
         let catalog = KeyboardLayoutCatalog()
-
+        let pair = Self.preferredPair(in: catalog, defaults: defaults)
+        self.catalog = catalog
         self.defaults = defaults
-        layoutCatalog = catalog
-        switchLayoutAfterConversion = defaults.bool(
-            forKey: Self.switchLayoutAfterConversionDefaultsKey
-        )
-        englishLayouts = catalog.englishLayouts
-        russianLayouts = catalog.russianLayouts
-        selectedEnglishLayoutID = Self.resolveLayoutID(
-            savedID: defaults.string(forKey: Self.englishLayoutDefaultsKey),
-            layouts: catalog.englishLayouts,
-            preferredIDs: [
-                "com.apple.keylayout.ABC",
-                "com.apple.keylayout.US",
-                KeyboardLayoutCatalog.builtInEnglishID
-            ]
-        )
-        selectedRussianLayoutID = Self.resolveLayoutID(
-            savedID: defaults.string(forKey: Self.russianLayoutDefaultsKey),
-            layouts: catalog.russianLayouts,
-            preferredIDs: [
-                "com.apple.keylayout.RussianWin",
-                "com.apple.keylayout.Russian",
-                KeyboardLayoutCatalog.builtInRussianID
-            ]
-        )
-        layoutConverter = .russianPCAndUS
-
-        if
-            let data = defaults.data(forKey: Self.hotKeyDefaultsKey),
-            let savedHotKey = try? JSONDecoder().decode(HotKeyConfiguration.self, from: data)
-        {
-            hotKey = savedHotKey
-        } else {
-            hotKey = .default
-        }
+        let language = defaults.string(forKey: Key.language).flatMap(InterfaceLanguage.init(rawValue:)) ?? .system
+        interfaceLanguage = language
+        strings = InterfaceStrings(language: language)
+        selectedEnglishLayoutID = pair.english
+        selectedRussianLayoutID = pair.russian
+        switchLayoutAfterConversion = defaults.bool(forKey: Key.switchInput)
+        hotKey = defaults.data(forKey: Key.hotKey).flatMap {
+            try? JSONDecoder().decode(HotKeyConfiguration.self, from: $0)
+        }.flatMap { $0.isValid ? $0 : nil } ?? .default
 
         do {
-            layoutConverter = try catalog.makeConverter(
-                englishID: selectedEnglishLayoutID,
-                russianID: selectedRussianLayoutID
-            )
+            converter = try catalog.makeConverter(englishID: pair.english, russianID: pair.russian)
         } catch {
-            layoutErrorMessage = error.localizedDescription
+            layoutError = error
         }
-
-        accessibilityGranted = selectedTextService.isAccessibilityGranted
-        launchAtLogin = loginItemService.isEnabled
     }
 
     func start() {
-        guard !didStart else { return }
-        didStart = true
-
-        hotKeyManager.onPressed = { [weak self] in
-            Task { @MainActor in
-                self?.convertSelectedText()
-            }
+        guard !started else { return }
+        started = true
+        shortcuts.onPressed = { [weak self] in
+            guard !ShortcutRecorderView.finishRecordingCurrentShortcut() else { return }
+            self?.convertSelectedText()
         }
-
         do {
-            try hotKeyManager.register(hotKey)
-            hotKeyErrorMessage = nil
+            try shortcuts.register(hotKey)
+            hotKeyRegistered = true
         } catch {
-            hotKeyErrorMessage = error.localizedDescription
+            hotKeyError = error
         }
-
         refreshSystemState()
     }
 
-    func setHotKey(_ newHotKey: HotKeyConfiguration) {
-        let previousHotKey = hotKey
+    func setInterfaceLanguage(_ language: InterfaceLanguage) {
+        interfaceLanguage = language
+        defaults.set(language.rawValue, forKey: Key.language)
+        refreshInterfaceLanguage()
+    }
 
+    func refreshInterfaceLanguage() {
+        let updated = InterfaceStrings(language: interfaceLanguage)
+        if updated != strings { strings = updated }
+    }
+
+    func refreshSystemState() {
+        refreshInterfaceLanguage()
+        accessibilityGranted = selection.isAccessibilityGranted
+        if accessibilityGranted, case .permissionNeeded = status {
+            status = nil
+        }
+        let loginStatus = login.status
+        loginRequiresApproval = loginStatus == .requiresApproval
+        launchAtLogin = loginStatus == .enabled || loginRequiresApproval
+    }
+
+    func refreshLayouts() {
+        let updated = KeyboardLayoutCatalog()
+        guard converter == nil || englishLayouts != updated.englishLayouts ||
+                russianLayouts != updated.russianLayouts else { return }
+
+        catalog = updated
+        let pair = Self.preferredPair(in: updated, defaults: defaults)
+        selectedEnglishLayoutID = pair.english
+        selectedRussianLayoutID = pair.russian
         do {
-            try hotKeyManager.register(newHotKey)
-            hotKey = newHotKey
-            hotKeyErrorMessage = nil
-
-            if let data = try? JSONEncoder().encode(newHotKey) {
-                defaults.set(data, forKey: Self.hotKeyDefaultsKey)
-            }
+            converter = try updated.makeConverter(englishID: pair.english, russianID: pair.russian)
+            layoutError = nil
         } catch {
-            try? hotKeyManager.register(previousHotKey)
-            hotKeyErrorMessage = error.localizedDescription
-            alert = AppAlert(
-                title: "Не удалось назначить сочетание",
-                message: error.localizedDescription
-            )
+            converter = nil
+            layoutError = error
         }
     }
 
+    private static func preferredPair(
+        in catalog: KeyboardLayoutCatalog, defaults: UserDefaults
+    ) -> (english: String, russian: String) {
+        func choose(_ layouts: [KeyboardLayoutDescriptor], key: String, preferred: [String]) -> String {
+            let candidates = [defaults.string(forKey: key)].compactMap { $0 } + preferred
+            return candidates.first { id in layouts.contains { $0.id == id } } ?? layouts[0].id
+        }
+
+        return (
+            choose(catalog.englishLayouts, key: Key.english, preferred: [
+                "com.apple.keylayout.ABC", "com.apple.keylayout.US", KeyboardLayoutCatalog.builtInEnglishID
+            ]),
+            choose(catalog.russianLayouts, key: Key.russian, preferred: [
+                "com.apple.keylayout.RussianWin", "com.apple.keylayout.Russian", KeyboardLayoutCatalog.builtInRussianID
+            ])
+        )
+    }
+
     func setEnglishLayout(_ id: String) {
-        updateLayoutPair(englishID: id, russianID: selectedRussianLayoutID)
+        updateLayoutPair(english: id, russian: selectedRussianLayoutID)
     }
 
     func setRussianLayout(_ id: String) {
-        updateLayoutPair(englishID: selectedEnglishLayoutID, russianID: id)
+        updateLayoutPair(english: selectedEnglishLayoutID, russian: id)
+    }
+
+    private func updateLayoutPair(english: String, russian: String) {
+        do {
+            converter = try catalog.makeConverter(englishID: english, russianID: russian)
+            selectedEnglishLayoutID = english
+            selectedRussianLayoutID = russian
+            defaults.set(english, forKey: Key.english)
+            defaults.set(russian, forKey: Key.russian)
+            layoutError = nil
+        } catch {
+            layoutError = error
+        }
     }
 
     func setSwitchLayoutAfterConversion(_ enabled: Bool) {
         switchLayoutAfterConversion = enabled
-        defaults.set(enabled, forKey: Self.switchLayoutAfterConversionDefaultsKey)
+        defaults.set(enabled, forKey: Key.switchInput)
+    }
+
+    func previewConversion(_ text: String) -> String {
+        converter?.convert(text) ?? text
+    }
+
+    func setHotKey(_ configuration: HotKeyConfiguration) {
+        do {
+            try shortcuts.register(configuration)
+            hotKey = configuration
+            hotKeyRegistered = true
+            hotKeyError = nil
+            if let data = try? JSONEncoder().encode(configuration) {
+                defaults.set(data, forKey: Key.hotKey)
+            }
+        } catch {
+            hotKeyError = error
+        }
     }
 
     func convertSelectedText() {
-        guard selectedTextService.isAccessibilityGranted else {
-            accessibilityGranted = false
-            selectedTextService.requestAccessibilityAccess()
-            lastStatusMessage = "Разрешите Switcher управлять компьютером в настройках Универсального доступа."
-            NSSound.beep()
+        guard !isConverting else { return }
+        accessibilityGranted = selection.isAccessibilityGranted
+        guard accessibilityGranted else {
+            requestAccessibilityAccess()
+            report(.permissionNeeded)
+            return
+        }
+        guard let converter else {
+            report(.failure(layoutError ?? KeyboardLayoutCatalogError.cannotBuildMapping))
             return
         }
 
-        let converter = layoutConverter
-        let shouldSwitchLayout = switchLayoutAfterConversion
-        let englishLayoutID = selectedEnglishLayoutID
-        let russianLayoutID = selectedRussianLayoutID
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-
+        let targetPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let switchInput = switchLayoutAfterConversion
+        let english = selectedEnglishLayoutID
+        let russian = selectedRussianLayoutID
+        isConverting = true
+        status = nil
+        Task { @MainActor in
+            defer { isConverting = false }
+            guard let targetPID, NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else {
+                report(.failure(SelectedTextError.focusChanged))
+                return
+            }
             do {
-                let direction = try await selectedTextService.convertSelectedText(using: converter)
-
-                if shouldSwitchLayout {
-                    let targetLayoutID = switch direction {
-                    case .englishToRussian:
-                        russianLayoutID
-                    case .russianToEnglish:
-                        englishLayoutID
-                    }
-
-                    do {
-                        try layoutCatalog.selectLayout(withID: targetLayoutID)
-                    } catch {
-                        lastStatusMessage = "Текст преобразован, но не удалось переключить раскладку: \(error.localizedDescription)"
-                        NSSound.beep()
-                        return
-                    }
+                let direction = try await selection.convertSelectedText(using: converter)
+                guard switchInput, NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID else { return }
+                let target = direction == .englishToRussian ? russian : english
+                do {
+                    try catalog.selectLayout(withID: target)
+                } catch {
+                    report(.corrected(error))
                 }
-
-                lastStatusMessage = nil
             } catch {
-                lastStatusMessage = error.localizedDescription
-                NSSound.beep()
+                report(.failure(error))
             }
         }
     }
 
+    private func report(_ status: ConversionStatus) {
+        self.status = status
+        NSSound.beep()
+    }
+
     func requestAccessibilityAccess() {
-        selectedTextService.requestAccessibilityAccess()
+        selection.requestAccessibilityAccess()
         refreshSystemState()
     }
 
     func openAccessibilitySettings() {
-        selectedTextService.openAccessibilitySettings()
+        selection.openAccessibilitySettings()
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
-            try loginItemService.setEnabled(enabled)
-            launchAtLogin = loginItemService.isEnabled
-
-            if enabled, loginItemService.requiresApproval {
-                alert = AppAlert(
-                    title: "Нужно подтверждение",
-                    message: "Разрешите Switcher в разделе «Объекты входа» системных настроек."
-                )
-            }
+            try login.setEnabled(enabled)
         } catch {
-            launchAtLogin = loginItemService.isEnabled
             alert = AppAlert(
-                title: "Не удалось изменить автозапуск",
-                message: error.localizedDescription
+                title: strings.text("Couldn’t change the login item"),
+                message: strings.describe(error)
             )
         }
+        refreshSystemState()
     }
 
     func openLoginItemsSettings() {
-        loginItemService.openSystemSettings()
+        login.openSystemSettings()
     }
+}
 
-    func refreshSystemState() {
-        accessibilityGranted = selectedTextService.isAccessibilityGranted
-        launchAtLogin = loginItemService.isEnabled
-    }
+private enum ConversionStatus {
+    case permissionNeeded
+    case failure(any Error)
+    case corrected(any Error)
 
-    private func updateLayoutPair(englishID: String, russianID: String) {
-        guard englishLayouts.contains(where: { $0.id == englishID }) else { return }
-        guard russianLayouts.contains(where: { $0.id == russianID }) else { return }
-
-        do {
-            let converter = try layoutCatalog.makeConverter(
-                englishID: englishID,
-                russianID: russianID
-            )
-            layoutConverter = converter
-            selectedEnglishLayoutID = englishID
-            selectedRussianLayoutID = russianID
-            layoutErrorMessage = nil
-            defaults.set(englishID, forKey: Self.englishLayoutDefaultsKey)
-            defaults.set(russianID, forKey: Self.russianLayoutDefaultsKey)
-        } catch {
-            layoutErrorMessage = error.localizedDescription
-            alert = AppAlert(
-                title: "Не удалось выбрать раскладки",
-                message: error.localizedDescription
-            )
+    func message(using strings: InterfaceStrings) -> String {
+        switch self {
+        case .permissionNeeded: SelectedTextError.accessibilityPermissionMissing.message(using: strings)
+        case .failure(let error): strings.describe(error)
+        case .corrected(let error): strings.format("Text corrected. %@", strings.describe(error))
         }
-    }
-
-    private static func resolveLayoutID(
-        savedID: String?,
-        layouts: [KeyboardLayoutDescriptor],
-        preferredIDs: [String]
-    ) -> String {
-        if let savedID, layouts.contains(where: { $0.id == savedID }) {
-            return savedID
-        }
-
-        for preferredID in preferredIDs where layouts.contains(where: { $0.id == preferredID }) {
-            return preferredID
-        }
-
-        return layouts[0].id
     }
 }
 

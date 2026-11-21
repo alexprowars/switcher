@@ -47,4 +47,31 @@ final class LayoutConverterTests: XCTestCase {
             .russianToEnglish
         )
     }
+
+    func testTiesFollowFirstConvertibleLetter() {
+        XCTAssertEqual(converter.replacement(for: "😀aя")?.direction, .englishToRussian)
+        XCTAssertEqual(converter.replacement(for: "😀яa")?.direction, .russianToEnglish)
+    }
+
+    func testUnsupportedLettersAndEmojiDoNotOutvoteConvertibleText() {
+        XCTAssertEqual(converter.convert("їїї a 👩🏽‍💻"), "їїї ф 👩🏽‍💻")
+        XCTAssertNil(converter.replacement(for: "© ї 👩🏽‍💻"))
+    }
+
+    func testDecomposedRussianLetterIsOneKey() {
+        XCTAssertEqual(converter.convert("е\u{308}ж"), "`;")
+    }
+
+    func testDirectionUsesLettersFromCustomLayout() {
+        let converter = LayoutConverter(englishToRussian: ["é": "я"], russianToEnglish: ["я": "é"])
+        XCTAssertEqual(converter.convert("café"), "cafя")
+        XCTAssertNil(converter.replacement(for: "cafe"))
+    }
+
+    func testFullShiftedNumberRowRoundTrip() {
+        let english = #"A ~!@#$%^&*()_+"#
+        let russian = #"Ф Ё!"№;%:?*()_+"#
+        XCTAssertEqual(converter.convert(english), russian)
+        XCTAssertEqual(converter.convert(russian), english)
+    }
 }

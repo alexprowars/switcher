@@ -1,12 +1,23 @@
 import Carbon
 import Foundation
 
-struct KeyboardLayoutDescriptor: Identifiable, Hashable {
+struct KeyboardLayoutDescriptor: Identifiable, Hashable, Sendable {
     let id: String
     let name: String
+
+    @MainActor
+    func displayName(using strings: InterfaceStrings) -> String {
+        switch id {
+        case KeyboardLayoutCatalog.builtInEnglishID, KeyboardLayoutCatalog.builtInRussianID:
+            strings.text(name)
+        default:
+            name
+        }
+    }
 }
 
-final class KeyboardLayoutCatalog {
+@MainActor
+struct KeyboardLayoutCatalog {
     static let builtInEnglishID = "builtin.keyboardlayout.english-us"
     static let builtInRussianID = "builtin.keyboardlayout.russian-pc"
 
@@ -14,241 +25,114 @@ final class KeyboardLayoutCatalog {
     let russianLayouts: [KeyboardLayoutDescriptor]
 
     init() {
-        let descriptors = Self.installedKeyboardLayouts()
-        let english = Self.uniqueSorted(
-            descriptors.filter { Self.isLanguage($0.primaryLanguage, code: "en") }
-        )
-        let russian = Self.uniqueSorted(
-            descriptors.filter { Self.isLanguage($0.primaryLanguage, code: "ru") }
-        )
-
-        if english.isEmpty || russian.isEmpty {
-            englishLayouts = [
-                KeyboardLayoutDescriptor(id: Self.builtInEnglishID, name: "English — US")
-            ]
-            russianLayouts = [
-                KeyboardLayoutDescriptor(id: Self.builtInRussianID, name: "Русская — PC")
-            ]
-        } else {
-            englishLayouts = english.map { KeyboardLayoutDescriptor(id: $0.id, name: $0.name) }
-            russianLayouts = russian.map { KeyboardLayoutDescriptor(id: $0.id, name: $0.name) }
+        let sources = Self.sources(matching: [
+            kTISPropertyInputSourceCategory: kTISCategoryKeyboardInputSource,
+            kTISPropertyInputSourceType: kTISTypeKeyboardLayout
+        ])
+        var byLanguage: [String: [String: KeyboardLayoutDescriptor]] = [:]
+        for source in sources {
+            guard
+                let languages: CFArray = Self.property(kTISPropertyInputSourceLanguages, of: source),
+                let primaryLanguage = (languages as? [String])?.first,
+                let language = Locale.Language(identifier: primaryLanguage).languageCode?.identifier,
+                language == "en" || language == "ru",
+                TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) != nil,
+                let id: CFString = Self.property(kTISPropertyInputSourceID, of: source),
+                let name: CFString = Self.property(kTISPropertyLocalizedName, of: source)
+            else { continue }
+            byLanguage[language, default: [:]][id as String] = .init(id: id as String, name: name as String)
         }
+
+        func choices(for language: String, fallback: KeyboardLayoutDescriptor) -> [KeyboardLayoutDescriptor] {
+            guard let layouts = byLanguage[language] else { return [fallback] }
+            return layouts.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+        englishLayouts = choices(for: "en", fallback: .init(id: Self.builtInEnglishID, name: "English — US"))
+        russianLayouts = choices(for: "ru", fallback: .init(id: Self.builtInRussianID, name: "Russian — PC"))
     }
 
     func makeConverter(englishID: String, russianID: String) throws -> LayoutConverter {
-        if
-            englishID == Self.builtInEnglishID,
-            russianID == Self.builtInRussianID
-        {
-            return .russianPCAndUS
-        }
-
-        guard
-            let englishSource = Self.inputSource(withID: englishID),
-            let russianSource = Self.inputSource(withID: russianID),
-            let englishTranslator = KeyboardLayoutTranslator(inputSource: englishSource),
-            let russianTranslator = KeyboardLayoutTranslator(inputSource: russianSource)
-        else {
-            throw KeyboardLayoutCatalogError.sourceUnavailable
-        }
-
-        var englishToRussian: [Character: Character] = [:]
-        var russianToEnglish: [Character: Character] = [:]
-
-        for keyCode in Self.characterKeyCodes {
-            for shifted in [false, true] {
-                guard
-                    let englishCharacter = englishTranslator.character(
-                        for: keyCode,
-                        shifted: shifted
-                    ),
-                    let russianCharacter = russianTranslator.character(
-                        for: keyCode,
-                        shifted: shifted
-                    ),
-                    englishCharacter != russianCharacter
-                else {
-                    continue
-                }
-
-                englishToRussian[englishCharacter] = russianCharacter
-                russianToEnglish[russianCharacter] = englishCharacter
-            }
-        }
-
-        guard englishToRussian.count >= 20, russianToEnglish.count >= 20 else {
-            throw KeyboardLayoutCatalogError.cannotBuildMapping
-        }
-
-        return LayoutConverter(
-            englishToRussian: englishToRussian,
-            russianToEnglish: russianToEnglish
-        )
+        let english = try englishID == Self.builtInEnglishID ? .us : Self.physicalLayout(id: englishID)
+        let russian = try russianID == Self.builtInRussianID ? .russianPC : Self.physicalLayout(id: russianID)
+        let converter = LayoutConverter(english: english, russian: russian)
+        guard converter.supportsBothDirections else { throw KeyboardLayoutCatalogError.cannotBuildMapping }
+        return converter
     }
 
     func selectLayout(withID id: String) throws {
-        guard let source = Self.inputSource(withID: id) else {
+        // A fallback map can exist even when macOS has no corresponding input source.
+        let candidates: [String] = switch id {
+        case Self.builtInEnglishID: ["com.apple.keylayout.ABC", "com.apple.keylayout.US"]
+        case Self.builtInRussianID: ["com.apple.keylayout.RussianWin"]
+        default: [id]
+        }
+        guard let source = candidates.lazy.compactMap({ Self.source(id: $0) }).first else {
             throw KeyboardLayoutCatalogError.sourceUnavailable
         }
-
-        if !Self.booleanProperty(source, key: kTISPropertyInputSourceIsEnabled) {
-            guard TISEnableInputSource(source) == noErr else {
-                throw KeyboardLayoutCatalogError.cannotEnableSource
-            }
+        let enabled: CFBoolean? = Self.property(kTISPropertyInputSourceIsEnabled, of: source)
+        if enabled != kCFBooleanTrue {
+            guard TISEnableInputSource(source) == noErr else { throw KeyboardLayoutCatalogError.cannotEnableSource }
         }
-
-        guard TISSelectInputSource(source) == noErr else {
-            throw KeyboardLayoutCatalogError.cannotSelectSource
-        }
+        guard TISSelectInputSource(source) == noErr else { throw KeyboardLayoutCatalogError.cannotSelectSource }
     }
 
-    private struct InstalledLayout {
-        let id: String
-        let name: String
-        let primaryLanguage: String
-    }
-
-    private static func installedKeyboardLayouts() -> [InstalledLayout] {
-        let properties = [
-            kTISPropertyInputSourceCategory as String: kTISCategoryKeyboardInputSource as String,
-            kTISPropertyInputSourceType as String: kTISTypeKeyboardLayout as String
-        ] as CFDictionary
-
-        guard let sources = TISCreateInputSourceList(properties, true)?.takeRetainedValue() else {
-            return []
-        }
-
-        return (sources as NSArray).compactMap { value in
-            let source = value as! TISInputSource
-            guard TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) != nil else {
-                return nil
-            }
-            guard
-                let id = stringProperty(source, key: kTISPropertyInputSourceID),
-                let name = stringProperty(source, key: kTISPropertyLocalizedName)
-            else {
-                return nil
-            }
-
-            return InstalledLayout(
-                id: id,
-                name: name,
-                primaryLanguage: primaryLanguageProperty(source)
-            )
-        }
-    }
-
-    private static func inputSource(withID id: String) -> TISInputSource? {
-        let properties = [kTISPropertyInputSourceID as String: id] as CFDictionary
-        guard let sources = TISCreateInputSourceList(properties, true)?.takeRetainedValue() else {
-            return nil
-        }
-        guard let source = (sources as NSArray).firstObject else { return nil }
-        return (source as! TISInputSource)
-    }
-
-    private static func stringProperty(_ source: TISInputSource, key: CFString) -> String? {
-        guard let pointer = TISGetInputSourceProperty(source, key) else { return nil }
-        return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
-    }
-
-    private static func booleanProperty(_ source: TISInputSource, key: CFString) -> Bool {
-        guard let pointer = TISGetInputSourceProperty(source, key) else { return false }
-        let value = Unmanaged<CFBoolean>.fromOpaque(pointer).takeUnretainedValue()
-        return CFBooleanGetValue(value)
-    }
-
-    private static func primaryLanguageProperty(_ source: TISInputSource) -> String {
-        guard let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceLanguages) else {
-            return ""
-        }
-        let languages = Unmanaged<CFArray>.fromOpaque(pointer).takeUnretainedValue()
-        return (languages as NSArray).firstObject as? String ?? ""
-    }
-
-    private static func uniqueSorted(_ layouts: [InstalledLayout]) -> [InstalledLayout] {
-        var seen = Set<String>()
-        return layouts
-            .filter { seen.insert($0.id).inserted }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-    }
-
-    private static func isLanguage(_ identifier: String, code: String) -> Bool {
-        let normalized = identifier.lowercased().replacingOccurrences(of: "_", with: "-")
-        return normalized == code || normalized.hasPrefix("\(code)-")
-    }
-
-    // Основная секция ANSI/ISO-клавиатуры без служебных и цифровых клавиш.
-    private static let characterKeyCodes: [UInt16] = [
-        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
-        18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33,
-        34, 35, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 49, 50
-    ]
-}
-
-private final class KeyboardLayoutTranslator {
-    private let layoutData: CFData
-
-    init?(inputSource: TISInputSource) {
+    private static func physicalLayout(id: String) throws -> PhysicalKeyboardLayout {
         guard
-            let pointer = TISGetInputSourceProperty(
-                inputSource,
-                kTISPropertyUnicodeKeyLayoutData
-            )
-        else {
-            return nil
+            let source = source(id: id),
+            let data: CFData = property(kTISPropertyUnicodeKeyLayoutData, of: source),
+            let bytes = CFDataGetBytePtr(data)
+        else { throw KeyboardLayoutCatalogError.sourceUnavailable }
+
+        let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
+        let keyboardType = UInt32(LMGetKbdType())
+        return withExtendedLifetime(data) {
+            PhysicalKeyboardLayout { keyCode, shifted in
+                var state: UInt32 = 0
+                var outputLength = 0
+                var output = [UniChar](repeating: 0, count: 8)
+                let capacity = output.count
+                let status = UCKeyTranslate(
+                    layout, keyCode, UInt16(kUCKeyActionDown), shifted ? UInt32(shiftKey) >> 8 : 0,
+                    keyboardType, OptionBits(kUCKeyTranslateNoDeadKeysMask), &state, capacity, &outputLength, &output
+                )
+                guard status == noErr, outputLength > 0 else { return nil }
+                let string = String(decoding: output.prefix(outputLength), as: UTF16.self)
+                return string.count == 1 ? string.first : nil
+            }
         }
-        layoutData = Unmanaged<CFData>.fromOpaque(pointer).takeUnretainedValue()
     }
 
-    func character(for keyCode: UInt16, shifted: Bool) -> Character? {
-        guard let bytes = CFDataGetBytePtr(layoutData) else { return nil }
-        let keyboardLayout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
+    private static func source(id: String) -> TISInputSource? {
+        sources(matching: [kTISPropertyInputSourceID: id as CFString]).first
+    }
 
-        var deadKeyState: UInt32 = 0
-        var output = [UniChar](repeating: 0, count: 8)
-        var outputLength = 0
-        let carbonModifiers = shifted ? UInt32(shiftKey) : 0
-        let modifierState = (carbonModifiers >> 8) & 0xFF
+    private static func sources(matching filter: [CFString: CFString]) -> [TISInputSource] {
+        guard let list = TISCreateInputSourceList(filter as CFDictionary, true)?.takeRetainedValue() else { return [] }
+        return list as? [TISInputSource] ?? []
+    }
 
-        let status = output.withUnsafeMutableBufferPointer { buffer in
-            UCKeyTranslate(
-                keyboardLayout,
-                keyCode,
-                UInt16(kUCKeyActionDown),
-                modifierState,
-                UInt32(LMGetKbdType()),
-                OptionBits(kUCKeyTranslateNoDeadKeysMask),
-                &deadKeyState,
-                buffer.count,
-                &outputLength,
-                buffer.baseAddress
-            )
-        }
-
-        guard status == noErr, outputLength > 0 else { return nil }
-        let string = String(utf16CodeUnits: output, count: outputLength)
-        guard string.count == 1 else { return nil }
-        return string.first
+    private static func property<T: AnyObject>(_ key: CFString, of source: TISInputSource) -> T? {
+        guard let value = TISGetInputSourceProperty(source, key) else { return nil }
+        return Unmanaged<T>.fromOpaque(value).takeUnretainedValue()
     }
 }
 
-enum KeyboardLayoutCatalogError: LocalizedError {
+enum KeyboardLayoutCatalogError: InterfaceLocalizedError {
     case sourceUnavailable
     case cannotBuildMapping
     case cannotEnableSource
     case cannotSelectSource
 
-    var errorDescription: String? {
+    func message(using strings: InterfaceStrings) -> String {
         switch self {
         case .sourceUnavailable:
-            "Выбранная раскладка больше не доступна в macOS."
+            strings.text("This layout is unavailable. Check Input Sources in Keyboard settings.")
         case .cannotBuildMapping:
-            "Не удалось построить соответствие для выбранной пары раскладок."
+            strings.text("The keys in the selected layouts could not be matched.")
         case .cannotEnableSource:
-            "macOS не разрешила включить целевую раскладку."
+            strings.text("macOS could not enable the target keyboard layout.")
         case .cannotSelectSource:
-            "macOS не разрешила выбрать целевую раскладку."
+            strings.text("macOS could not switch to the target keyboard layout.")
         }
     }
 }

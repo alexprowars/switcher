@@ -1,177 +1,162 @@
-import AppKit
 import SwiftUI
 
 struct SettingsView: View {
-    @EnvironmentObject private var model: AppModel
+    private enum Tab { case general, layouts }
+
+    @Environment(AppModel.self) private var model
+    private var tab = State(initialValue: Tab.general)
+    private var example = State(initialValue: "Ghbdtn!")
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            header
+        @Bindable var model = model
+
+        VStack(spacing: 0) {
+            Picker(model.strings.text("Settings section"), selection: tab.projectedValue) {
+                Text(model.strings.text("General")).tag(Tab.general)
+                Text(model.strings.text("Layouts")).tag(Tab.layouts)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 244)
+            .padding(.top, 12)
+            .padding(.bottom, 10)
 
             Divider()
 
-            layoutSection
-
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Сочетание клавиш")
-                    .font(.headline)
-
-                ShortcutRecorderView(
-                    shortcut: model.hotKey,
-                    onChange: model.setHotKey
-                )
-                .frame(height: 34)
-
-                Text("Щёлкните по полю и нажмите новое сочетание. Нужен хотя бы один модификатор: ⌘, ⌥, ⌃ или ⇧.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                if let message = model.hotKeyErrorMessage {
-                    Label(message, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
+            switch tab.wrappedValue {
+            case .general: generalTab
+            case .layouts: layoutsTab
             }
+        }
+        .frame(minWidth: 480, idealWidth: 540, maxWidth: 760,
+               minHeight: 350, idealHeight: 440, maxHeight: 720)
+        .navigationTitle(model.strings.text("Settings"))
+        .onAppear { model.refreshSystemState() }
+        .alert(item: $model.alert) { alert in
+            Alert(title: Text(alert.title), message: Text(alert.message),
+                  dismissButton: .default(Text(model.strings.text("Close"))))
+        }
+    }
 
-            Toggle(
-                "Запускать Switcher при входе в систему",
-                isOn: Binding(
+    private var generalTab: some View {
+        Form {
+            Section {
+                Picker(model.strings.text("Interface language"), selection: Binding(
+                    get: { model.interfaceLanguage },
+                    set: model.setInterfaceLanguage
+                )) {
+                    Text(model.strings.text("System Default")).tag(InterfaceLanguage.system)
+                    Text(verbatim: "English").tag(InterfaceLanguage.en)
+                    Text(verbatim: "Русский").tag(InterfaceLanguage.ru)
+                }
+
+                Toggle(model.strings.text("Open Switcher at login"), isOn: Binding(
                     get: { model.launchAtLogin },
                     set: model.setLaunchAtLogin
-                )
-            )
+                ))
 
-            accessibilitySection
-        }
-        .padding(24)
-        .frame(width: 520)
-        .onAppear {
-            model.refreshSystemState()
-        }
-        .alert(item: $model.alert) { alert in
-            Alert(
-                title: Text(alert.title),
-                message: Text(alert.message),
-                dismissButton: .default(Text("OK"))
-            )
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 14) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 56, height: 56)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Switcher")
-                    .font(.title2.weight(.semibold))
-                Text("Исправляет текст, набранный в неверной русской или английской раскладке.")
-                    .foregroundStyle(.secondary)
+                if model.loginRequiresApproval {
+                    Button(model.strings.text("Approve in Login Items…"), action: model.openLoginItemsSettings)
+                }
             }
-        }
-    }
 
-    private var layoutSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Раскладки")
-                .font(.headline)
+            Section {
+                LabeledContent(model.strings.text("Keyboard shortcut")) {
+                    ShortcutRecorderView(shortcut: model.hotKey, strings: model.strings, onChange: model.setHotKey)
+                        .frame(width: 182, height: 30)
+                }
 
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 16, verticalSpacing: 10) {
-                GridRow {
-                    Text("Английская")
-                    Picker(
-                        "Английская раскладка",
-                        selection: Binding(
-                            get: { model.selectedEnglishLayoutID },
-                            set: model.setEnglishLayout
-                        )
-                    ) {
-                        ForEach(model.englishLayouts) { layout in
-                            Text(layout.name).tag(layout.id)
-                        }
+                if let error = model.hotKeyErrorMessage {
+                    feedback(error)
+                }
+            } header: {
+                Text(model.strings.text("Selection correction"))
+            } footer: {
+                Text(model.strings.text("Select text in an app and press this shortcut to correct it. Click the shortcut to change it."))
+            }
+
+            Section(model.strings.text("Accessibility")) {
+                LabeledContent(model.strings.text("Replace text in other apps")) {
+                    if model.accessibilityGranted {
+                        Label(model.strings.text("Allowed"), systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Label(model.strings.text("Access required"), systemImage: "lock")
+                            .foregroundStyle(.secondary)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: .infinity)
                 }
-
-                GridRow {
-                    Text("Русская")
-                    Picker(
-                        "Русская раскладка",
-                        selection: Binding(
-                            get: { model.selectedRussianLayoutID },
-                            set: model.setRussianLayout
-                        )
-                    ) {
-                        ForEach(model.russianLayouts) { layout in
-                            Text(layout.name).tag(layout.id)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
-                    .frame(maxWidth: .infinity)
-                }
-            }
-
-            Text("Switcher сопоставляет символы по физическим клавишам выбранной пары.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            Toggle(
-                "Переключать раскладку при конвертации текста",
-                isOn: Binding(
-                    get: { model.switchLayoutAfterConversion },
-                    set: model.setSwitchLayoutAfterConversion
-                )
-            )
-            .toggleStyle(.checkbox)
-
-            if let message = model.layoutErrorMessage {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-        }
-    }
-
-    private var accessibilitySection: some View {
-        GroupBox {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 8) {
-                    Image(systemName: model.accessibilityGranted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-                        .foregroundStyle(model.accessibilityGranted ? .green : .orange)
-
-                    Text(
-                        model.accessibilityGranted
-                            ? "Универсальный доступ разрешён"
-                            : "Нужен доступ к выделенному тексту"
-                    )
-                    .font(.headline)
-                }
-
-                Text("macOS запрашивает это разрешение, чтобы Switcher мог прочитать и заменить выделение в активном приложении. Текст обрабатывается только на Mac и никуда не отправляется.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
 
                 if !model.accessibilityGranted {
                     HStack {
-                        Button("Запросить разрешение") {
-                            model.requestAccessibilityAccess()
-                        }
-                        .buttonStyle(.borderedProminent)
-
-                        Button("Открыть Системные настройки") {
-                            model.openAccessibilitySettings()
-                        }
+                        Button(model.strings.text("Request Access"), action: model.requestAccessibilityAccess)
+                            .buttonStyle(.borderedProminent)
+                        Button(model.strings.text("Open System Settings…"), action: model.openAccessibilitySettings)
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(4)
         }
+        .formStyle(.grouped)
+    }
+
+    private var layoutsTab: some View {
+        Form {
+            Section(model.strings.text("Keyboard layouts")) {
+                Picker(model.strings.text("English layout"), selection: Binding(
+                    get: { model.selectedEnglishLayoutID },
+                    set: model.setEnglishLayout
+                )) {
+                    ForEach(model.englishLayouts) { layout in
+                        Text(layout.displayName(using: model.strings)).tag(layout.id)
+                    }
+                }
+
+                Picker(model.strings.text("Russian layout"), selection: Binding(
+                    get: { model.selectedRussianLayoutID },
+                    set: model.setRussianLayout
+                )) {
+                    ForEach(model.russianLayouts) { layout in
+                        Text(layout.displayName(using: model.strings)).tag(layout.id)
+                    }
+                }
+
+                Toggle(model.strings.text("Switch input source after correction"), isOn: Binding(
+                    get: { model.switchLayoutAfterConversion },
+                    set: model.setSwitchLayoutAfterConversion
+                ))
+
+                if let error = model.layoutErrorMessage {
+                    feedback(error)
+                }
+            }
+
+            Section {
+                TextField(model.strings.text("Sample text"), text: example.projectedValue, prompt: Text(model.strings.text("Enter text")), axis: .vertical)
+                    .lineLimit(1...3)
+                    .autocorrectionDisabled()
+
+                LabeledContent(model.strings.text("Result")) {
+                    if example.wrappedValue.isEmpty {
+                        Text("—").foregroundStyle(.secondary)
+                    } else {
+                        Text(verbatim: model.previewConversion(example.wrappedValue))
+                            .textSelection(.enabled)
+                    }
+                }
+            } header: {
+                Text(model.strings.text("Preview"))
+            } footer: {
+                Text(model.strings.text("Enter text to try the selected layouts. The preview works without Accessibility access."))
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func feedback(_ message: String) -> some View {
+        Label {
+            Text(message)
+        } icon: {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+        }
+        .font(.callout)
     }
 }

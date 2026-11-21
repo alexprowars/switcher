@@ -19,6 +19,8 @@
 		A1000000000000000000000A /* LoginItemService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000A /* LoginItemService.swift */; };
 		A1000000000000000000000B /* KeyboardLayoutCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000E /* KeyboardLayoutCatalog.swift */; };
 		A1000000000000000000000C /* Resources.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000000F /* Resources.xcassets */; };
+		A1000000000000000000000D /* InterfaceStrings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000010 /* InterfaceStrings.swift */; };
+		A1000000000000000000000E /* Localizable.strings in Resources */ = {isa = PBXBuildFile; fileRef = AB0000000000000000000001 /* Localizable.strings */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -37,6 +39,9 @@
 		A2000000000000000000000D /* README.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = README.md; sourceTree = "<group>"; };
 		A2000000000000000000000E /* KeyboardLayoutCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardLayoutCatalog.swift; sourceTree = "<group>"; };
 		A2000000000000000000000F /* Resources.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Resources.xcassets; sourceTree = "<group>"; };
+		A20000000000000000000010 /* InterfaceStrings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InterfaceStrings.swift; sourceTree = "<group>"; };
+		A20000000000000000000011 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = Localization/en.lproj/Localizable.strings; sourceTree = "<group>"; };
+		A20000000000000000000012 /* ru */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = ru; path = Localization/ru.lproj/Localizable.strings; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -64,6 +69,7 @@
 			children = (
 				A20000000000000000000001 /* SwitcherApp.swift */,
 				A20000000000000000000002 /* AppModel.swift */,
+				A20000000000000000000010 /* InterfaceStrings.swift */,
 				A20000000000000000000003 /* MenuBarContentView.swift */,
 				A20000000000000000000004 /* SettingsView.swift */,
 				A20000000000000000000005 /* LayoutConverter.swift */,
@@ -75,6 +81,7 @@
 				A2000000000000000000000A /* LoginItemService.swift */,
 				A2000000000000000000000B /* Info.plist */,
 				A2000000000000000000000F /* Resources.xcassets */,
+				AB0000000000000000000001 /* Localizable.strings */,
 			);
 			path = Sources/Switcher;
 			sourceTree = SOURCE_ROOT;
@@ -124,9 +131,10 @@
 			};
 			buildConfigurationList = A90000000000000000000001 /* Build configuration list for PBXProject "Switcher" */;
 			compatibilityVersion = "Xcode 14.0";
-			developmentRegion = ru;
+			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
+				en,
 				ru,
 				Base,
 			);
@@ -146,6 +154,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1000000000000000000000C /* Resources.xcassets in Resources */,
+				A1000000000000000000000E /* Localizable.strings in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -158,6 +167,7 @@
 			files = (
 				A10000000000000000000001 /* SwitcherApp.swift in Sources */,
 				A10000000000000000000002 /* AppModel.swift in Sources */,
+				A1000000000000000000000D /* InterfaceStrings.swift in Sources */,
 				A10000000000000000000003 /* MenuBarContentView.swift in Sources */,
 				A10000000000000000000004 /* SettingsView.swift in Sources */,
 				A10000000000000000000005 /* LayoutConverter.swift in Sources */,
@@ -171,6 +181,18 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		AB0000000000000000000001 /* Localizable.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				A20000000000000000000011 /* en */,
+				A20000000000000000000012 /* ru */,
+			);
+			name = Localizable.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
 
 /* Begin XCBuildConfiguration section */
 		AA0000000000000000000001 /* Debug */ = {
@@ -279,7 +301,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -291,11 +313,11 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexpro.Switcher;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 			};
 			name = Debug;
 		};
@@ -305,7 +327,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 3;
 				DEAD_CODE_STRIPPING = YES;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -317,11 +339,11 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 2.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.alexpro.Switcher;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
-				SWIFT_VERSION = 5.0;
+				SWIFT_VERSION = 6.0;
 			};
 			name = Release;
 		};

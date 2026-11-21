@@ -4,6 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "Switcher",
+    defaultLocalization: "en",
     platforms: [
         .macOS(.v14)
     ],
@@ -14,7 +15,8 @@ let package = Package(
         .executableTarget(
             name: "Switcher",
             path: "Sources/Switcher",
-            exclude: ["Info.plist", "Resources.xcassets"]
+            exclude: ["Info.plist", "Resources.xcassets"],
+            resources: [.process("Localization")]
         ),
         .testTarget(
             name: "SwitcherTests",
@@ -22,5 +24,5 @@ let package = Package(
             path: "Tests/SwitcherTests"
         )
     ],
-    swiftLanguageModes: [.v5]
+    swiftLanguageModes: [.v6]
 )
