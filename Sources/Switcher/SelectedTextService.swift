@@ -25,40 +25,37 @@ final class SelectedTextService {
         isConverting = true
         defer { isConverting = false }
 
-        let target = try EditingTarget()
-        let selectedText = target.element?.selectedText
+        return try await convertSelectedText(in: EditingTarget(), using: converter, pasteboard: .general)
+    }
+
+    func convertSelectedText(
+        in target: some SelectionTarget, using converter: LayoutConverter, pasteboard: NSPasteboard
+    ) async throws -> KeyboardLayoutDirection {
+        let selectedText = target.selectedText
         guard selectedText != "", target.range?.length != 0 else { throw SelectedTextError.noSelection }
 
-        if let selectedText, let element = target.element {
+        // Codex can acknowledge an AXSelectedText write without editing the composer.
+        // Paste once into the existing selection, without first attempting that write.
+        if let selectedText, target.bundleIdentifier != "com.openai.codex" {
             guard let replacement = converter.replacement(for: selectedText) else {
                 throw SelectedTextError.nothingToConvert
             }
             try target.checkFocus(checkRange: true)
-            var settable = DarwinBoolean(false)
-            let attribute = kAXSelectedTextAttribute as CFString
-            if AXUIElementIsAttributeSettable(element, attribute, &settable) == .success, settable.boolValue {
-                switch AXUIElementSetAttributeValue(element, attribute, replacement.text as CFString) {
-                case .success:
-                    if (try? target.checkFocus(checkRange: false)) != nil {
-                        element.finishSelection(start: target.range?.location, replacement: replacement.text)
-                    }
+            if try target.setSelectedText(replacement.text) {
+                if try await replacementApplied(in: target, original: selectedText, replacement: replacement.text) {
                     return replacement.direction
-                case .attributeUnsupported, .notImplemented:
-                    break
-                default:
-                    // A timeout can arrive after the editor has already applied the change.
-                    throw SelectedTextError.replacementFailed
                 }
+                // Retry only when the original text is still selected at the same location.
+                guard target.range != nil else { throw SelectedTextError.replacementFailed }
             }
         }
 
-        return try await pasteReplacement(for: target, knownText: selectedText, converter: converter)
+        return try await pasteReplacement(for: target, knownText: selectedText, converter: converter, on: pasteboard)
     }
 
     private func pasteReplacement(
-        for target: EditingTarget, knownText: String?, converter: LayoutConverter
+        for target: some SelectionTarget, knownText: String?, converter: LayoutConverter, on board: NSPasteboard
     ) async throws -> KeyboardLayoutDirection {
-        let board = NSPasteboard.general
         let snapshot = try PasteboardSnapshot(board)
         var ownedRevision: Int?
         defer {
@@ -103,13 +100,14 @@ final class SelectedTextService {
         item.setData(Data(), forType: .init("org.nspasteboard.TransientType"))
 
         try target.checkFocus(checkRange: true)
-        if let knownText, target.element?.selectedText != knownText { throw SelectedTextError.focusChanged }
+        if let knownText, target.selectedText != knownText { throw SelectedTextError.focusChanged }
         guard board.changeCount == expectedRevision else { throw SelectedTextError.clipboardChanged }
         ownedRevision = board.prepareForNewContents(with: .currentHostOnly)
         guard board.writeObjects([item]) else { throw SelectedTextError.clipboardUnavailable }
         let pasteRevision = board.changeCount
         ownedRevision = pasteRevision
         try target.checkFocus(checkRange: true)
+        if let knownText, target.selectedText != knownText { throw SelectedTextError.focusChanged }
         guard board.changeCount == pasteRevision else { throw SelectedTextError.clipboardChanged }
         try target.sendCommand(.paste)
 
@@ -123,23 +121,52 @@ final class SelectedTextService {
             throw board.changeCount == pasteRevision ? SelectedTextError.replacementFailed : .clipboardChanged
         }
 
-        try target.checkFocus(checkRange: false)
-        if let element = target.element, element.selectedText == replacement.text,
-           target.range == nil || element.selectedRange?.location == target.range?.location {
-            element.finishSelection(start: target.range?.location, replacement: replacement.text)
+        guard try await replacementApplied(in: target, original: text, replacement: replacement.text) else {
+            throw SelectedTextError.replacementFailed
         }
         return replacement.direction
+    }
+
+    private func replacementApplied(
+        in target: some SelectionTarget, original: String, replacement: String
+    ) async throws -> Bool {
+        // An asynchronous editor can expose the old selection briefly after accepting a write.
+        let deadline = ContinuousClock.now + .milliseconds(250)
+        while true {
+            try target.checkFocus(checkRange: false)
+            guard let current = target.selectedText, !current.isEmpty else { return true }
+            if current == replacement {
+                target.finishSelection(replacement: replacement)
+                return true
+            }
+            guard current == original else { throw SelectedTextError.focusChanged }
+            try target.checkFocus(checkRange: true)
+            guard .now < deadline else { return false }
+            try await Task.sleep(for: .milliseconds(25))
+        }
     }
 }
 
 @MainActor
-private struct EditingTarget {
+protocol SelectionTarget {
+    var bundleIdentifier: String? { get }
+    var range: CFRange? { get }
+    var selectedText: String? { get }
+    func checkFocus(checkRange: Bool) throws
+    func setSelectedText(_ text: String) throws -> Bool
+    func finishSelection(replacement: String)
+    func sendCommand(_ command: EditingCommand) throws
+}
+
+@MainActor
+private struct EditingTarget: SelectionTarget {
     let pid: pid_t
     let bundleIdentifier: String?
     let app: AXUIElement
     let element: AXUIElement?
     let window: AXUIElement?
     let range: CFRange?
+    var selectedText: String? { element?.selectedText }
 
     init() throws {
         guard let frontmost = NSWorkspace.shared.frontmostApplication else {
@@ -181,6 +208,27 @@ private struct EditingTarget {
         }
     }
 
+    func setSelectedText(_ text: String) throws -> Bool {
+        guard let element else { return false }
+        var settable = DarwinBoolean(false)
+        let attribute = kAXSelectedTextAttribute as CFString
+        guard AXUIElementIsAttributeSettable(element, attribute, &settable) == .success, settable.boolValue else {
+            return false
+        }
+        switch AXUIElementSetAttributeValue(element, attribute, text as CFString) {
+        case .success: return true
+        case .attributeUnsupported, .notImplemented: return false
+        default:
+            // A timeout can arrive after the editor has already applied the change.
+            throw SelectedTextError.replacementFailed
+        }
+    }
+
+    func finishSelection(replacement: String) {
+        guard let element, range == nil || element.selectedRange?.location == range?.location else { return }
+        element.finishSelection(start: range?.location, replacement: replacement)
+    }
+
     func sendCommand(_ command: EditingCommand) throws {
         guard let layout = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
               let key = command.keyCode(in: layout) else { throw SelectedTextError.commandUnavailable }
@@ -196,7 +244,7 @@ private struct EditingTarget {
     }
 }
 
-private enum EditingCommand: String {
+enum EditingCommand: String {
     case copy = "c"
     case paste = "v"
 
